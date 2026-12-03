@@ -124,6 +124,18 @@ jobs:
           # dtb：替换 dtb/rockchip 内容（含 wxy 板 dtb 与 overlay）
           sudo rm -rf ${M}/dtb/rockchip && sudo mkdir -p ${M}/dtb/rockchip
           sudo tar xzf ${BUND}/dtb-rockchip-${VER}-ophub.tar.gz -C ${M}/dtb/rockchip
+          # ---------- 433MHz 遥控（rockchip remotectl-pwm）----------
+          # 给板级 dtb 注入遥控节点，让发布镜像开机即支持 433 遥控。
+          # 注入脚本随仓库分发在 tools/；dtc 只用于下面的注入后自检。
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq device-tree-compiler >/dev/null
+          test -f tools/remotectl-patch-dtb.sh \
+            || { echo "ERROR: tools/remotectl-patch-dtb.sh missing in repo"; exit 1; }
+          sudo bash tools/remotectl-patch-dtb.sh ${M}/dtb/rockchip/rk3566-wxy-oec-turbo-4g.dtb
+          sudo dtc -I dtb -O dts ${M}/dtb/rockchip/rk3566-wxy-oec-turbo-4g.dtb \
+            | grep -q 'rockchip,remotectl-pwm' \
+            || { echo "ERROR: remotectl patch failed (rockchip,remotectl-pwm not found)"; exit 1; }
+          echo "433MHz remotectl dtb patch OK"
           # 归位 armbian extlinux 约定的文件名
           sudo mv ${M}/vmlinuz-${VER}-ophub ${M}/Image
           sudo mv ${M}/uInitrd-${VER}-ophub ${M}/uInitrd
@@ -352,6 +364,7 @@ jobs:
             - 配套引导：U-Boot `${{ env.UBOOT_VER }}`（与 `SHA256SUMS.txt` / 二进制内嵌版本双向校验）
             - 首启自动配置：`root/password`、`bash`、去掉首登向导；首次开机自行换掉本机的 rootfs/boot UUID 后重启一次（约 10 秒）。
               这一步是为了让用同一镜像 dd 出来的 U 盘不再和 eMMC 共用 `root=UUID=`（否则“U 盘启动”会静默起 eMMC）。
+            - 433MHz 遥控：板级 dtb 已在构建时注入 `rockchip,remotectl-pwm` 节点，开机即支持 433 遥控（无需额外配置）。
 
             本 Release 只带四个文件：FIT、整盘 img.xz、bootarea.img、SHA256SUMS.txt。
             分件不再随版发布 —— 引导件内容极少变化，以仓库 `firmware/` 为准；
