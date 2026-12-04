@@ -9,11 +9,22 @@
 #
 # 【为什么不能写死 phandle —— 双 CRU 坑】
 #   pinctrl-0 必须取 /pinctrl/pwm3/pwm3-pins 的 phandle；
-#   clocks 必须取 /pwm@fdd70030 自己 clocks 的前两项（CRU phandle + clock id）。
+#   clocks 必须取 /pwm@fdd70030 自己 clocks 的第 1/2/4 项（CRU phandle + PWM clk id + PCLK id）。
 #   RK3566 有两个 CRU：PMUCRU(/clock-controller@fdd00000) 和 CRU(/clock-controller@fdd20000)。
 #   实测 OEC BOX WXY4 dtb：/clock-controller@fdd20000 的 phandle = 37 (0x25)，
 #   而 pwm3 实际引用的 CRU phandle = 52 (0x34)。写死 37 会导致驱动 probe 失败：
 #   "error -ENOENT: Can't get bus clk"。且 phandle 由 dtc 分配，换内核/换 dtb 都会变。
+#
+# 【6.12 内核 pwm3 clocks 是 6-cell（3 对 clock），不是 4-cell】
+#   /pwm@fdd70030 clocks = 52 13 52 48 52 14 (dec) = 34 d 34 30 34 e (hex)
+#                            ^   ^  ^  ^
+#                            |   |  |  └─ 第4项：PCLK id = 48 (0x30)  ← remotectl 的 pclk
+#                            |   |  └──── 第3项：第二对 clock 的 CRU phandle（不是 clock id！）
+#                            |   └─────── 第2项：PWM clock id = 13 (0x0d)
+#                            └────────── 第1项：CRU phandle = 52 (0x34)
+#   旧脚本把第 3 项当 pclk id → 写出 52 13 52 52，pclk 没开 → PWM 捕获中断恒为 0。
+#   修复：CK1 取第 4 项；自检改为「remotectl.clocks == pwm3.clocks 前 4 项」独立断言，
+#   并断言 PCLK id != CRU phandle，杜绝「期望值来自同一错误来源」的自洽假 PASS。
 #
 # 【数值进制】fdtput -t x 按十六进制解析输入，十进制数值必须先转 '0x%x'。
 
@@ -39,8 +50,9 @@ case "$PIN_PH_DEC" in ''|*[!0-9]*) die "bad pwm3-pins phandle: $PIN_PH_DEC" ;; e
 PWM_CLK_HEX=$(fdtget -t x "$DTB" /pwm@fdd70030 clocks) || die "cannot read pwm@fdd70030 clocks"
 CRU_PH_HEX=$(printf '%s\n' "$PWM_CLK_HEX" | awk '{print $1}')
 CK0_HEX=$(printf '%s\n' "$PWM_CLK_HEX" | awk '{print $2}')
-CK1_HEX=$(printf '%s\n' "$PWM_CLK_HEX" | awk '{print $3}')
+CK1_HEX=$(printf '%s\n' "$PWM_CLK_HEX" | awk '{print $4}')  # 第4项=PCLK；第3项是第二对 clock 的 CRU phandle
 [ -n "$CRU_PH_HEX$CK0_HEX$CK1_HEX" ] || die "bad pwm@fdd70030 clocks: $PWM_CLK_HEX"
+[ "$(printf '%s\n' "$PWM_CLK_HEX" | awk '{print NF}')" -ge 4 ] || die "pwm@fdd70030 clocks needs >=4 cells, got: $PWM_CLK_HEX"
 for v in "$CRU_PH_HEX" "$CK0_HEX" "$CK1_HEX"; do
   case "$v" in *[!0-9a-fA-F]*) die "non-hex clock cell: $v" ;; esac
 done
@@ -49,11 +61,14 @@ done
 PWM_CLK_DEC=$(fdtget "$DTB" /pwm@fdd70030 clocks) || die "cannot read pwm@fdd70030 clocks (decimal)"
 CRU_PH_DEC=$(printf '%s\n' "$PWM_CLK_DEC" | awk '{print $1}')
 CK0_DEC=$(printf '%s\n' "$PWM_CLK_DEC" | awk '{print $2}')
-CK1_DEC=$(printf '%s\n' "$PWM_CLK_DEC" | awk '{print $3}')
+CK1_DEC=$(printf '%s\n' "$PWM_CLK_DEC" | awk '{print $4}')  # 与 CK1_HEX 同步取第 4 项
+[ "$(printf '%s\n' "$PWM_CLK_DEC" | awk '{print NF}')" -ge 4 ] || die "pwm@fdd70030 clocks (dec) needs >=4 cells, got: $PWM_CLK_DEC"
 [ "$(hex "$CRU_PH_DEC")" = "0x$CRU_PH_HEX" ] || die "CRU phandle hex/dec mismatch"
 [ "$(hex "$CK0_DEC")" = "0x$CK0_HEX" ] || die "clock0 hex/dec mismatch"
-[ "$(hex "$CK1_DEC")" = "0x$CK1_HEX" ] || die "clock1 hex/dec mismatch"
-echo "pwm3-pins phandle=$PIN_PH_DEC ($(hex "$PIN_PH_DEC"))  pwm3 CRU phandle=$CRU_PH_DEC (0x$CRU_PH_HEX)  clocks=$PWM_CLK_DEC"
+[ "$(hex "$CK1_DEC")" = "0x$CK1_HEX" ] || die "pclk(clock1) hex/dec mismatch"
+# 早退保护：PCLK id 不可能等于 CRU phandle；相等说明 cell 取错位，禁止写出坏 dtb
+[ "$CK1_DEC" != "$CRU_PH_DEC" ] || die "pclk id ($CK1_DEC) equals CRU phandle ($CRU_PH_DEC): clock cells misaligned (PCLK must be cell 4)"
+echo "pwm3-pins phandle=$PIN_PH_DEC ($(hex "$PIN_PH_DEC"))  pwm3 CRU phandle=$CRU_PH_DEC (0x$CRU_PH_HEX)  pclk=$CK1_DEC (0x$CK1_HEX)  clocks=$PWM_CLK_DEC"
 
 # /clock-controller@fdd20000 的 phandle 仅用于诊断日志，绝不用它做注入
 if fdtget "$DTB" /clock-controller@fdd20000 phandle >/dev/null 2>&1; then
@@ -80,7 +95,24 @@ verify() {
   expect_eq compatible "$(fdtget -t s "$DTB" /remotectl compatible)" "rockchip,remotectl-pwm"
   expect_eq status "$(fdtget -t s "$DTB" /remotectl status)" "okay"
   expect_eq pinctrl-0 "$(fdtget "$DTB" /remotectl pinctrl-0)" "$PIN_PH_DEC"
-  expect_eq clocks "$(fdtget "$DTB" /remotectl clocks)" "$CRU_PH_DEC $CK0_DEC $CRU_PH_DEC $CK1_DEC"
+
+  # 【独立断言 1】remotectl.clocks 必须等于 pwm3.clocks 的前 4 项。
+  # 两个值都从 dtb 节点现场 fdtget，不使用上面算出的 CRU_PH/CK0/CK1 变量做期望：
+  # 期望值若来自同一错误来源，错误会自洽成假 PASS（旧脚本正是如此）。
+  REMOTE_CLK_NOW=$(fdtget "$DTB" /remotectl clocks) || die "cannot read remotectl clocks"
+  PWM_CLK_NOW=$(fdtget "$DTB" /pwm@fdd70030 clocks) || die "cannot read pwm clocks for self-check"
+  PWM_CLK4_NOW=$(printf '%s\n' "$PWM_CLK_NOW" | awk '{print $1, $2, $3, $4}')
+  expect_eq remotectl_clocks_eq_pwm3_first4 "$REMOTE_CLK_NOW" "$PWM_CLK4_NOW"
+
+  # 【独立断言 2】PCLK id（pwm3.clocks 第 4 项）不得等于 CRU phandle（第 1 项）
+  CRU_PH_NOW=$(printf '%s\n' "$PWM_CLK_NOW" | awk '{print $1}')
+  PCLK_NOW=$(printf '%s\n' "$PWM_CLK_NOW" | awk '{print $4}')
+  [ "$PCLK_NOW" != "$CRU_PH_NOW" ] || {
+    echo "MISMATCH pclk_ne_cru: PCLK id ($PCLK_NOW) must differ from CRU phandle ($CRU_PH_NOW)" >&2
+    exit 1
+  }
+  echo "  OK pclk_ne_cru = PCLK $PCLK_NOW != CRU $CRU_PH_NOW"
+
   expect_eq usercode "$(fdtget "$DTB" /remotectl/ir_key2 rockchip,usercode)" "$USERCODE_DEC"
   expect_eq key_table "$(fdtget -t x "$DTB" /remotectl/ir_key2 rockchip,key_table)" "$KEY_TABLE_HEX"
   expect_eq reg "$(fdtget -t x "$DTB" /remotectl reg)" "0 fdd70030 0 10"
