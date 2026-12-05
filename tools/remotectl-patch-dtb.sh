@@ -33,6 +33,17 @@
 #   注意不要和 UP 键混淆：UP 是 scancode 0x7a -> keycode 0x67，
 #   0x67 在这里只是 UP 的 keycode，新末对的 0x67 是 scancode，两者互不影响。
 #
+# 【键表首对：0x31 -> 0x1c 是遥控「OK/确认键」，KEY_REPLY(232) 改为 KEY_ENTER(28)】
+#   实测（板子 Armbian 6.12.81-ophub，evtest）：P3 遥控 OK 键 scancode 0x31 原映射到
+#   0xe8 = 232 = KEY_REPLY。Linux 控制台 / readline / 终端只认 KEY_ENTER(28)，
+#   KEY_REPLY 在内核默认 keymap（drivers/tty/vt/defkeymap）与 console keymap 里
+#   都没有映射 → 按键被 VT 层丢弃 → 本地控制台按 OK 完全无反应（哑键）。
+#   改为 0x1c = 28 = KEY_ENTER 后，OK 键在终端等价回车/换行，桌面/Kodi 等价确认。
+#   只动首对的 keycode（0xe8 -> 0x1c），scancode 0x31 与其后 11 对逐 cell 不变：
+#   UP 仍是 <0x7a 0x67>，MENU 仍是 <0x67 0x8b>。
+#   ⛔ Android 侧不改：Android keylayout 里 232 无映射、OK 键已由 boot.img DTB
+#   单独映射为 353(DPAD_CENTER)，两套系统各用各自的 dtb，互不影响。
+#
 # 【幂等分支必须重写，不能只 verify】
 #   base dtb（ophub dtb-rockchip-*-ophub.tar.gz）可能已经带 remotectl 节点，
 #   且是旧 11 对键表。若「节点已存在」分支只做 verify，
@@ -93,8 +104,11 @@ fi
 
 USERCODE_HEX=fd01
 USERCODE_DEC=64769
-# 12 对 scancode:keycode（24 个 cell）。末对 67:8b = 菜单键 0x67 -> KEY_MENU(139)。
-KEY_TABLE_HEX='31 e8 7d 9e 7a 67 79 6c 7e 69 7f 6a 7c 66 78 73 63 72 23 74 77 71 67 8b'
+# 12 对 scancode:keycode（24 个 cell）。
+# 首对 31:1c = OK/确认键 scancode 0x31 -> KEY_ENTER(28)：Linux 终端只认 ENTER，
+#                 原 0xe8=232=KEY_REPLY 在控制台无映射（哑键）。
+# 末对 67:8b = 菜单键 0x67 -> KEY_MENU(139)。
+KEY_TABLE_HEX='31 1c 7d 9e 7a 67 79 6c 7e 69 7f 6a 7c 66 78 73 63 72 23 74 77 71 67 8b'
 # fdtput 的参数由 KEY_TABLE_HEX 现场生成，杜绝「断言值」与「写入值」两处独立维护而漂移。
 KEY_TABLE_CELLS=$(printf '%s\n' "$KEY_TABLE_HEX" \
   | awk '{for (i = 1; i <= NF; i++) printf "%s0x%s", (i > 1 ? " " : ""), $i}')
